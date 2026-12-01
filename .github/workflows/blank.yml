@@ -1,0 +1,78 @@
+name: macOS VNC
+
+on:
+  workflow_dispatch:
+
+jobs:
+  secure-vnc:
+    runs-on: macos-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Generate VNC Password
+        run: |
+          PASSWORD=$(LC_ALL=C tr -dc 'A-Za-z0-9!@#%^*' < /dev/urandom | head -c 8)
+          echo "VNC_PASSWORD=$PASSWORD" >> $GITHUB_ENV
+          echo "VNC password generated."
+
+      - name: Enable Screen Sharing (VNC)
+        run: |
+          sudo /System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart -activate -configure -access -on -privs -all -restart -agent -clientopts -setvnclegacy -vnclegacy yes -setvncpw -vncpw "$VNC_PASSWORD"
+
+      - name: Prevent Sleep & Screen Lock
+        run: |
+          sudo pmset disablesleep 1
+          sudo pmset sleep 0
+          sudo pmset displaysleep 0
+          sudo pmset disksleep 0
+          defaults -currentHost write com.apple.screensaver idleTime 0
+          nohup caffeinate -dimsu >/dev/null 2>&1 &
+          echo "Sleep and screen lock disabled."
+
+      - name: Install Chrome
+        run: |
+          brew install --cask google-chrome
+          echo "Chrome installed."
+
+      - name: Install Tailscale
+        run: |
+          brew install tailscale
+
+      - name: Establish Tailscale Connection
+        run: |
+          sudo tailscale up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname=gh-mac-$GITHUB_RUN_ID
+          TS_IP=""
+          for i in $(seq 1 10); do
+            TS_IP=$(sudo tailscale ip -4 2>/dev/null | head -n 1)
+            if [ -n "$TS_IP" ]; then break; fi
+            sleep 5
+          done
+          if [ -z "$TS_IP" ]; then
+            echo "Tailscale IP not assigned. Exiting."
+            exit 1
+          fi
+          echo "TAILSCALE_IP=$TS_IP" >> $GITHUB_ENV
+
+      - name: Verify VNC Accessibility
+        run: |
+          echo "Tailscale IP: $TAILSCALE_IP"
+          echo "macOS: $(sw_vers -productVersion)"
+          if nc -z -w 5 "$TAILSCALE_IP" 5900; then
+            echo "TCP connectivity to VNC port 5900 successful!"
+          else
+            echo "TCP connection to VNC port 5900 failed"
+            exit 1
+          fi
+
+      - name: Maintain Connection
+        run: |
+          echo ""
+          echo "=== VNC ACCESS ==="
+          echo "Address: $TAILSCALE_IP:5900"
+          echo "Password: $VNC_PASSWORD"
+          echo "=================="
+          echo ""
+          while true; do
+            echo "[$(date)] VNC Active - Cancel the workflow to terminate"
+            sleep 300
+          done
